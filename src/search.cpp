@@ -1570,7 +1570,7 @@ moves_loop:  // When in check, search starts here
                 }
 
                 // Reduce other moves if we have found at least one score improvement
-                const int depthCap = 6 + rootDepth / 3;
+                const int depthCap = 3 + rootDepth / 2;
                 if (depth > 3 && depth < depthCap && !is_decisive(value))
                     depth -= 3;
 
