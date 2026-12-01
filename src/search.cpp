@@ -52,6 +52,13 @@
 
 namespace Stockfish {
 
+int x00 = 1280;  // 10 * 128
+int x01 = 26;    // ~128 / 5
+int x02 = 3;
+TUNE(SetRange(0, 3000), x00);
+TUNE(SetRange(0, 128), x01);
+TUNE(SetRange(1, 10), x02);
+
 inline int lmr_divisor(int depth) {
     int d = std::min(depth, 16);
     return 2989 + 6 * (d - 9) * (d - 8);
@@ -1570,8 +1577,8 @@ moves_loop:  // When in check, search starts here
                 }
 
                 // Reduce other moves if we have found at least one score improvement
-                if (depth > 3 && depth < 12 && !is_decisive(value))
-                    depth -= 3;
+                if (depth > x02 && depth < (x00 + x01 * rootDepth) / 128 && !is_decisive(value))
+                    depth -= x02;
 
                 assert(depth > 0);
                 alpha = value;  // Update alpha! Always alpha < beta
