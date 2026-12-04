@@ -75,8 +75,9 @@ struct TTEntry {
     // Extract data from the TT entry. We have to convert TT internal bitfields
     // to external types.
     TTData read() const {
+        const Value v = Value(value16);
         return TTData{Move(move16),
-                      Value(value16),
+                      is_valid(v) && !is_decisive(v) ? v : VALUE_NONE,
                       Value(eval16),
                       Depth(DEPTH_NONE + depth8),
                       Bound((genBound8 & BOUND_MASK) >> BOUND_SHIFT),
