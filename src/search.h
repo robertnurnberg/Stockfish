@@ -148,6 +148,9 @@ struct RootMove {
     bool is_exact_loss() const {
         return score != -VALUE_INFINITE && is_loss(score) && !is_inexact();
     }
+    bool is_exact_mate_or_mated() const {
+        return score != -VALUE_INFINITE && is_mate_or_mated(score) && !is_inexact();
+    }
     void unset_inexact() { inexactLower = inexactUpper = false; }
     bool operator==(const Move& m) const { return pv[0] == m; }
     // Sort in descending order

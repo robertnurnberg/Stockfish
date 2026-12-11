@@ -167,6 +167,59 @@ bool is_shuffling(Move move, Stack* const ss, const Position& pos) {
         && (ss - 2)->currentMove.from_sq() == (ss - 4)->currentMove.to_sq();
 }
 
+// With rootInTB, root moves are searched in W/D/L groups. This way search can find
+// the fastest overall mate (or the longest mated-in) amongst all of them.
+bool same_tb_group(const RootMove& a, const RootMove& b) {
+    return a.tbRank == b.tbRank || (is_decisive(a.tbScore) && a.tbScore == b.tbScore);
+}
+
+// By default root moves are ranked by tbRank, which may not be monotonic in scores.
+// Before the PVs are sent to the GUI, we sort each W/D/L group: mates first, mated-ins
+// last. The remaining lines are ordered by tbRank.
+void order_tb_groups(RootMoves& rootMoves, usize multiPV) {
+    for (usize first = 0, last; first < multiPV; first = last)
+    {
+        for (last = first + 1; last < rootMoves.size(); ++last)
+            if (!same_tb_group(rootMoves[last], rootMoves[first]))
+                break;
+
+        if (!is_decisive(rootMoves[first].tbScore))
+            continue;
+
+        // Unsearched moves failed low against the last PV line, hence they cannot
+        // overtake it if it is a proven mate / mated-in.
+        // NOTE: I think mated-in scores should be able to be overtaken by
+        // not-searched root moves of the same group that have a better tbRank.
+        usize groupEnd = std::min(last, multiPV);
+        usize end      = last > groupEnd && rootMoves[groupEnd - 1].is_exact_mate_or_mated()
+                         ? groupEnd
+                         : last;
+        bool  winning  = rootMoves[first].tbScore > 0;
+
+        std::stable_sort(rootMoves.begin() + first, rootMoves.begin() + end,
+                         [winning](const RootMove& a, const RootMove& b) {
+                             bool pa = a.is_exact_mate_or_mated(), pb = b.is_exact_mate_or_mated();
+                             if (pa != pb)
+                                 return winning ? pa : pb;
+                             if (!pa && a.tbRank != b.tbRank)
+                                 return a.tbRank > b.tbRank;
+                             return a < b;
+                         });
+
+        // Lines that are not proven must not display a stale or missing search score
+        // (or bounds) from earlier iterations. They are shown with their tbScore.
+        for (usize i = first; i < std::min(end, groupEnd); ++i)
+        {
+            RootMove& rm = rootMoves[i];
+            if (rm.is_inexact() && (rm.score == -VALUE_INFINITE || is_mate_or_mated(rm.score)))
+            {
+                rm.score = rm.uciScore = rm.tbScore;
+                rm.unset_inexact();
+            }
+        }
+    }
+}
+
 }  // namespace
 
 Search::Worker::Worker(SharedState&                   sharedState,
@@ -373,7 +426,7 @@ bool Search::Worker::iterative_deepening() {
             {
                 pvFirst = pvLast;
                 for (pvLast++; pvLast < rootMoves.size(); pvLast++)
-                    if (rootMoves[pvLast].tbRank != rootMoves[pvFirst].tbRank)
+                    if (!same_tb_group(rootMoves[pvLast], rootMoves[pvFirst]))
                         break;
             }
 
@@ -498,33 +551,15 @@ bool Search::Worker::iterative_deepening() {
                         rootMoves[i].inexactLower = true;
             }
 
-            if (multiPV > 1)
-            {
-                // With rootInTB, tbRank may order rootMoves by DTZ: after a rep for wins,
-                // and for losses with drawing chances. For MultiPV analysis this can lead to
-                // a non-monotonic order of mate scores. So once search has proven a mate or
-                // mated-in score, we order such lines by mate score.
-                if (tbConfig.rootInTB)
-                {
-                    RootMove& searched = rootMoves[pvIdx];
-                    if (!searched.is_inexact())
-                    {
-                        assert(!((searched.tbRank >= 0 && is_mated(searched.score))
-                                 || (searched.tbRank <= 0 && is_mate(searched.score))));
-                        if (searched.tbRank > 0 && is_mate(searched.score))
-                            searched.tbRank = std::max(searched.tbRank, rootMoves[0].tbRank);
-                        else if (searched.tbRank < 0 && is_mated(searched.score))
-                            for (usize i = 0; i < multiPV; ++i)
-                                searched.tbRank = std::min(searched.tbRank, rootMoves[i].tbRank);
-                    }
-                    std::stable_sort(rootMoves.begin(), rootMoves.begin() + pvIdx + 1,
-                                     [](const RootMove& a, const RootMove& b) {
-                                         return a.tbRank != b.tbRank ? a.tbRank > b.tbRank : a < b;
-                                     });
-                }
-                else
-                    std::stable_sort(rootMoves.begin() + pvFirst, rootMoves.begin() + pvIdx + 1);
-            }
+            // Sort the PV lines searched so far in this group
+            std::stable_sort(rootMoves.begin() + pvFirst, rootMoves.begin() + pvIdx + 1);
+
+            // With TBs at the root, ensure a correct order of decisive lines
+            // NOTE: I believe this sorting should happen for any pvIdx, and
+            // pvIdx should probably be passed to order_tb_groups() to keep the
+            // logic of master.
+            if (tbConfig.rootInTB && pvIdx + 1 == multiPV)
+                order_tb_groups(rootMoves, multiPV);
 
             // Having sorted the PV lines searched so far, we update the GUI
             if (mainThread && !threads.stop && (pvIdx + 1 == multiPV || nodes > NODES_LIMIT_OUTPUT))
