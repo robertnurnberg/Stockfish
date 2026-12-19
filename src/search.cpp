@@ -505,6 +505,12 @@ bool Search::Worker::iterative_deepening() {
                 break;
         }
 
+        // An exact mated-in/TB-loss score from an aborted search cannot be
+        // trusted, hence we flag it as a lower bound. If a mated-in score was
+        // found in a previous iteration, forgottenMate will restore it.
+        if (threads.stop && !pvIdx && rootMoves[0].is_exact_loss())
+            rootMoves[0].inexactLower = true;
+
         const bool forgottenMate = lastBestMoveScore != -VALUE_INFINITE
                                 && is_mate_or_mated(lastBestMoveScore)
                                 && (std::abs(rootMoves[0].score) < std::abs(lastBestMoveScore)
@@ -523,30 +529,18 @@ bool Search::Worker::iterative_deepening() {
             }
         }
 
-        const bool abortedLossSearch = threads.stop && !pvIdx && rootMoves[0].is_exact_loss();
-
-        // An exact mated-in/TB-loss score from an aborted search cannot be
-        // trusted: the loss could be delayed or refuted upon exploring the
-        // remaining root-moves. Thus here we roll back to the score from the
-        // previous iteration. We do the same if a search has failed to recover
-        // a mate score that was found in a previous iteration.
-        if (abortedLossSearch || (rootMoves[0].score != -VALUE_INFINITE && forgottenMate))
+        // If necessary, we restore a forgotten mate
+        if (rootMoves[0].score != -VALUE_INFINITE && forgottenMate)
         {
-            // Bring the last best move to the front for best thread selection
-            if (!lastBestMovePV.empty())
-            {
-                Utility::move_to_front(rootMoves, [&lastPV = std::as_const(lastBestMovePV)](
-                                                    const auto& rm) { return rm == lastPV[0]; });
-                rootMoves[0].score = rootMoves[0].uciScore = lastBestMoveScore;
-                rootMoves[0].pv                            = lastBestMovePV;
-                rootMoves[0].unset_inexact();
+            assert(!lastBestMovePV.empty());
+            Utility::move_to_front(rootMoves, [&lastPV = std::as_const(lastBestMovePV)](
+                                                const auto& rm) { return rm == lastPV[0]; });
+            rootMoves[0].score = rootMoves[0].uciScore = lastBestMoveScore;
+            rootMoves[0].pv                            = lastBestMovePV;
+            rootMoves[0].unset_inexact();
 
-                if (mainThread)
-                    uciPvSent = false;
-            }
-            // For an aborted d1 search we label the loss score as inexact
-            else if (abortedLossSearch)
-                rootMoves[0].inexactLower = true;
+            if (mainThread)
+                uciPvSent = false;
         }
 
         // Have we found a "mate in x" after a completed iteration?
