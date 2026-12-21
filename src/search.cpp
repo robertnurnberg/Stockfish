@@ -486,7 +486,10 @@ bool Search::Worker::iterative_deepening() {
             rootMoves[i].previousScore      = rootMoves[i].score;
             rootMoves[i].previousPV         = rootMoves[i].pv;
             rootMoves[i].previousScoreExact = i < multiPV;
+            rootMoves[i].iterStartEffort    = rootMoves[i].effort;
         }
+
+        const u64 previousNodes = u64(nodes);
 
         usize pvFirst = pvLast = 0;
 
@@ -539,7 +542,7 @@ bool Search::Worker::iterative_deepening() {
             }
 
             if (mainThread && !pvIdx)
-                totalEffort = u64(nodes);
+                totalEffort = u64(nodes) - previousNodes;
 
             if (threads.stop)
                 break;
@@ -604,7 +607,8 @@ bool Search::Worker::iterative_deepening() {
         // Do we have time for the next iteration? Can we stop searching now?
         if (limits.use_time_management() && !threads.stop && !mainThread->stopOnPonderhit)
         {
-            u64 nodesEffort = rootMoves[0].effort * 100000 / std::max(u64(1), totalEffort);
+            u64 nodesEffort = (rootMoves[0].effort - rootMoves[0].iterStartEffort) * 100000
+                            / std::max(u64(1), totalEffort);
 
             double fallingEval =
               (11.48 + 2.30 * (mainThread->bestPreviousAverageScore - rootMoves[0].score)
@@ -631,7 +635,7 @@ bool Search::Worker::iterative_deepening() {
             double bestMoveInstability = 1.077 + 2.229 * totBestMoveChanges / threads.size();
 
             double highBestMoveEffort = std::clamp(
-              interpolate(i64(nodesEffort), i64(75800), i64(104510), 0.969, 0.714), 0.693, 0.838);
+              interpolate(i64(nodesEffort), i64(79200), i64(107910), 0.969, 0.714), 0.693, 0.838);
 
             double totalTime = mainThread->tm.optimum() * fallingEval * reduction
                              * bestMoveInstability * highBestMoveEffort;
