@@ -383,7 +383,6 @@ void Search::Worker::start_searching() {
     if (!limits.depth && !skill.enabled())
         bestThread = threads.get_best_thread()->worker.get();
 
-    main_manager()->bestPreviousScore        = bestThread->rootMoves[0].score;
     main_manager()->bestPreviousAverageScore = bestThread->rootMoves[0].averageScore;
 
     if (bestThread->rootMoves[0].pv.size() == 1
@@ -417,7 +416,6 @@ bool Search::Worker::iterative_deepening() {
     Value       lastBestMoveScore = -VALUE_INFINITE;
 
     double timeReduction = 1, totBestMoveChanges = 0;
-    int    iterIdx = 0;
 
     // Allocate stack with extra size to allow access from (ss - 7) to (ss + 2):
     // (ss - 7) is needed for update_continuation_histories(ss - 1) which accesses (ss - 6),
@@ -437,14 +435,6 @@ bool Search::Worker::iterative_deepening() {
         (ss + i)->ply = i;
 
     ss->pv = &pv;
-
-    if (mainThread)
-    {
-        if (mainThread->bestPreviousScore == VALUE_INFINITE)
-            mainThread->iterValue.fill(VALUE_ZERO);
-        else
-            mainThread->iterValue.fill(mainThread->bestPreviousScore);
-    }
 
     usize multiPV = usize(options["MultiPV"]);
     Skill skill(options["Skill Level"], options["UCI_LimitStrength"] ? int(options["UCI_Elo"]) : 0);
@@ -607,9 +597,7 @@ bool Search::Worker::iterative_deepening() {
             u64 nodesEffort = rootMoves[0].effort * 100000 / std::max(u64(1), totalEffort);
 
             double fallingEval =
-              (11.48 + 2.30 * (mainThread->bestPreviousAverageScore - rootMoves[0].score)
-               + 1.1 * (mainThread->iterValue[iterIdx] - rootMoves[0].score))
-              / 100.0;
+              (11.48 + 2.30 * (mainThread->bestPreviousAverageScore - rootMoves[0].score)) / 100.0;
             fallingEval = std::clamp(fallingEval, 0.576, 1.728);
 
             // If the bestMove is stable over several iterations, reduce time accordingly
@@ -657,9 +645,6 @@ bool Search::Worker::iterative_deepening() {
             else
                 threads.increaseDepth = mainThread->ponder || elapsedTime <= totalTime * 0.50;
         }
-
-        mainThread->iterValue[iterIdx] = rootMoves[0].score;
-        iterIdx                        = (iterIdx + 1) & 3;
     }
 
     if (!mainThread)
@@ -2188,7 +2173,6 @@ void SearchManager::clear() {
     previousTimeReduction    = 0.85;
 
     callsCnt           = 0;
-    bestPreviousScore  = VALUE_INFINITE;
     originalTimeAdjust = -1;
     tm.clear();
 }
