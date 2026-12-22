@@ -403,6 +403,37 @@ void Search::Worker::start_searching() {
     main_manager()->updates.onBestmove(bestmove, ponder);
 }
 
+// check if transposition occurs within first maxPlies plies of two PVs
+bool Search::Worker::pv_transposes(const RootPVMoves& a, const RootPVMoves& b) {
+    constexpr usize maxPlies = 6;
+    const usize     plies    = std::min({maxPlies, usize(a.size()), usize(b.size())});
+
+    if (plies < 3)
+        return false;
+
+    Key   keys[maxPlies];
+    usize ply = 0;
+
+    for (; ply < plies; ++ply)
+    {
+        rootPos.do_move(a[ply]);
+        keys[ply] = rootPos.key();
+    }
+    while (ply > 0)
+        rootPos.undo_move(a[--ply]);
+
+    bool transposes = false;
+    for (; ply < plies && !transposes; ++ply)
+    {
+        rootPos.do_move(b[ply]);
+        transposes = ply >= 2 && rootPos.key() == keys[ply];
+    }
+    while (ply > 0)
+        rootPos.undo_move(b[--ply]);
+
+    return transposes;
+}
+
 // Main iterative deepening loop. It calls search() repeatedly with increasing
 // depth until the allocated thinking time has been consumed, the user stops
 // the search, or the maximum search depth is reached.
@@ -552,7 +583,9 @@ bool Search::Worker::iterative_deepening() {
 
         if (!threads.stop)
         {
-            if (lastBestMovePV.empty() || lastBestMovePV[0] != rootMoves[0].pv[0])
+            if (lastBestMovePV.empty()
+                || (lastBestMovePV[0] != rootMoves[0].pv[0]
+                    && !pv_transposes(lastBestMovePV, rootMoves[0].pv)))
                 lastBestMoveDepth = rootDepth;
 
             // Do not replace (shorter) mate scores from a previous iteration
@@ -604,7 +637,12 @@ bool Search::Worker::iterative_deepening() {
         // Do we have time for the next iteration? Can we stop searching now?
         if (limits.use_time_management() && !threads.stop && !mainThread->stopOnPonderhit)
         {
-            u64 nodesEffort = rootMoves[0].effort * 100000 / std::max(u64(1), totalEffort);
+            u64 bestEffort = 0;
+            for (const RootMove& rm : rootMoves)
+                if (&rm == &rootMoves[0] || pv_transposes(rootMoves[0].pv, rm.pv))
+                    bestEffort += rm.effort;
+
+            u64 nodesEffort = bestEffort * 100000 / std::max(u64(1), totalEffort);
 
             double fallingEval =
               (11.48 + 2.30 * (mainThread->bestPreviousAverageScore - rootMoves[0].score)
@@ -1242,7 +1280,8 @@ moves_loop:  // When in check, search starts here
 
     value = bestValue;
 
-    int moveCount = 0;
+    int             moveCount   = 0;
+    const RootMove* topRootMove = nullptr;
 
     // Step 14. Loop through all legal moves until no moves remain
     // or a beta cutoff occurs.
@@ -1583,8 +1622,11 @@ moves_loop:  // When in check, search starts here
                 // We record how often the best move has been changed in each iteration.
                 // This information is used for time management. In MultiPV mode,
                 // we must take care to only do this for the first PV line.
-                if (moveCount > 1 && !pvIdx)
+                if (moveCount > 1 && !pvIdx
+                    && !(topRootMove && pv_transposes(topRootMove->pv, rm.pv)))
                     ++bestMoveChanges;
+
+                topRootMove = &rm;
             }
             else
                 // All other moves but the PV are set to the lowest value: this

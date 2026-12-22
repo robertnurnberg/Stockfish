@@ -380,6 +380,8 @@ class Worker {
 
     Value evaluate(const Position&);
 
+    bool pv_transposes(const RootPVMoves& a, const RootPVMoves& b);
+
     LimitsType limits;
 
     usize              pvIdx, pvLast;
