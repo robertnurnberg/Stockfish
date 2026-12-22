@@ -389,8 +389,6 @@ class Worker {
     Depth     rootDepth;
     bool      seekMate = false;
 
-    PVMoves lastIterationIdxPV;
-
     usize                     threadIdx, numaThreadIdx, numaTotal;
     NumaReplicatedAccessToken numaAccessToken;
 

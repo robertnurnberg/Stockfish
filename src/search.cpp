@@ -507,8 +507,6 @@ bool Search::Worker::iterative_deepening() {
                         break;
             }
 
-            lastIterationIdxPV = rootMoves[pvIdx].previousPV;
-
             // Reset UCI info selDepth for each depth and each PV line
             selDepth = 0;
 
@@ -873,10 +871,6 @@ Value Search::Worker::search(
     // Step 1. Initialize node
     ss->inCheck   = pos.checkers();
     ss->moveCount = 0;
-    ss->followPV =
-      rootNode
-      || ((ss - 1)->followPV && static_cast<usize>(ss->ply - 1) < lastIterationIdxPV.size()
-          && (ss - 1)->currentMove == lastIterationIdxPV[ss->ply - 1]);
 
     // Check for the available remaining time
     if (is_mainthread())
@@ -1319,7 +1313,7 @@ moves_loop:  // When in check, search starts here
                     && !pos.see_ge(move, -margin))
                     continue;
             }
-            else if (!ss->followPV || !PvNode)
+            else if (!PvNode)
             {
                 int history = (961 * (*contHist[0])[movedPiece][move.to_sq()]
                                + 923 * (*contHist[1])[movedPiece][move.to_sq()]
