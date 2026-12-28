@@ -921,7 +921,7 @@ Value Search::Worker::search(
 
     // Step 4. Transposition table lookup
     const Key posKey               = pos.key();
-    auto [ttHit, ttData, ttWriter] = tt.probe(posKey);
+    auto [ttHit, ttData, ttWriter] = tt.probe(posKey, nodes);
 
     assert(ttHit || (ttData.move == Move::none() && ttData.value == VALUE_NONE));
 
@@ -1015,7 +1015,7 @@ Value Search::Worker::search(
                     && !is_tt_decisive(ttData.value))
                 {
                     Key nextPosKey                             = pos.key_after(ttData.move);
-                    auto [ttHitNext, ttDataNext, ttWriterNext] = tt.probe(nextPosKey);
+                    auto [ttHitNext, ttDataNext, ttWriterNext] = tt.probe(nextPosKey, nodes);
 
                     // Check that the ttValue after the tt move would also trigger a cutoff
                     if (!is_valid(ttDataNext.value))
@@ -1771,7 +1771,7 @@ Value Search::Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta)
 
     // Step 3. Transposition table lookup
     const Key posKey               = pos.key();
-    auto [ttHit, ttData, ttWriter] = tt.probe(posKey);
+    auto [ttHit, ttData, ttWriter] = tt.probe(posKey, nodes);
 
     assert(ttHit || (ttData.move == Move::none() && ttData.value == VALUE_NONE));
 
@@ -2415,7 +2415,7 @@ bool RootMove::extract_ponder_from_tt(const TranspositionTable& tt, Position& po
 
     if (!pos.is_draw(1))
     {
-        auto [ttHit, ttData, ttWriter] = tt.probe(pos.key());
+        auto [ttHit, ttData, ttWriter] = tt.probe(pos.key(), 0);
         if (ttData.move && pos.legal(ttData.move))
             pv.push_back(ttData.move);
     }

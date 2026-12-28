@@ -35,29 +35,69 @@
 namespace Stockfish {
 
 
-// TTEntry struct is the 8 bytes transposition table entry, defined as:
+// TTEntry struct is the 6 bytes transposition table entry, defined as:
 //
 // depth       8 bit
-// pv node     1 bit
+// generation  3 bit
 // bound type  2 bit
-// generation  5 bit
+// pv node     1 bit
+// value       9 bit (quantized)
+// evaluation  9 bit (quantized)
 // move       16 bit
-// value      16 bit
-// evaluation 16 bit
 //
-// The 21-bit keys are packed separately in Cluster::keys.
+// The 16-bit keys are packed separately in Cluster::keys.
 //
 // We use `bool(depth8)` as the cheap internal occupancy check, corresponding
 // to `depth == DEPTH_NONE` externally, so we offset the internal depth by DEPTH_NONE.
 //
-// Pv, bound and generation are packed in a single byte.
+// Generation, bound, pv and the 9th bits of value and eval are packed in a single byte.
 
-static constexpr u8 GENERATION_BITS = 5;
+static constexpr u8 GENERATION_BITS = 3;
 static constexpr u8 GENERATION_MASK = (1 << GENERATION_BITS) - 1;
 static constexpr u8 BOUND_SHIFT     = GENERATION_BITS;
 static constexpr u8 BOUND_MASK      = 0b11 << BOUND_SHIFT;
 static constexpr u8 PV_SHIFT        = BOUND_SHIFT + 2;
 static constexpr u8 PV_MASK         = 1 << PV_SHIFT;
+static constexpr u8 VALUE_HI_SHIFT  = PV_SHIFT + 1;
+static constexpr u8 EVAL_HI_SHIFT   = VALUE_HI_SHIFT + 1;
+
+// Non-decisive scores are stored as multiples of QuantStep, in 9 bits. Three codes
+// are reserved: VALUE_NONE and the two clamped decisive scores stay exact.
+static constexpr int QuantShift = 4;
+static constexpr int QuantStep  = 1 << QuantShift;
+static constexpr int CodeNone   = -256;
+static constexpr int CodeWin    = 255;
+static constexpr int CodeLoss   = -CodeWin;
+static constexpr int CodeMax    = CodeWin - 1;
+
+static int quantize(Value v) {
+    if (v == VALUE_NONE)
+        return CodeNone;
+    if (v >= VALUE_TT_WIN)
+        return CodeWin;
+    if (v <= VALUE_TT_LOSS)
+        return CodeLoss;
+
+    // Round to nearest, saturating if QuantShift is too small to cover v
+    return std::clamp((v + QuantStep / 2) >> QuantShift, -CodeMax, CodeMax);
+}
+
+// The noise (in [0, QuantStep)) spreads the result uniformly over all values
+// which quantize to the same code, so that a rewrite does not drift.
+static Value dequantize(int code, int noise) {
+    if (code == CodeNone)
+        return VALUE_NONE;
+    if (code == CodeWin)
+        return VALUE_TT_WIN;
+    if (code == CodeLoss)
+        return VALUE_TT_LOSS;
+
+    return std::clamp(code * QuantStep - QuantStep / 2 + noise, VALUE_TT_LOSS + 1,
+                      VALUE_TT_WIN - 1);
+}
+
+// Sign extends a 9-bit code from its low 8 bits and its high bit
+static int decode9(int low, int high) { return low - (high << 8); }
 
 // Clamps a score into the non-decisive range
 static void clamp_tt_value(Value& v, Bound& b) {
@@ -74,12 +114,18 @@ struct TTEntry {
 
     // Extract data from the TT entry. We have to convert TT internal bitfields
     // to external types.
-    TTData read(u8 storedDepth) const {
-        const u8    flags = genBound8;
-        const Value v     = Value(value16);
+    TTData read(u8 storedDepth, u64 entropy) const {
+        const u8  flags  = genBound8;
+        const u16 packed = valueEval16;
+
+        // Deterministic pseudo-random bits, independent for value and eval
+        const u64 noise      = entropy * 0x9E3779B97F4A7C15ULL;
+        const int valueNoise = int(noise >> (64 - QuantShift));
+        const int evalNoise  = int(noise >> (64 - 2 * QuantShift)) & (QuantStep - 1);
+
         return TTData{Move(move16),
-                      is_valid(v) && !is_decisive(v) ? v : VALUE_NONE,
-                      Value(eval16),
+                      dequantize(decode9(packed & 0xFF, (flags >> VALUE_HI_SHIFT) & 1), valueNoise),
+                      dequantize(decode9(packed >> 8, (flags >> EVAL_HI_SHIFT) & 1), evalNoise),
                       Depth(DEPTH_NONE + storedDepth),
                       Bound((flags & BOUND_MASK) >> BOUND_SHIFT),
                       bool(flags & PV_MASK)};
@@ -95,12 +141,13 @@ struct TTEntry {
     friend class TranspositionTable;
     friend struct TTWriter;
 
+    RelaxedAtomic<Move> move16;
+    RelaxedAtomic<u16>  valueEval16;  // low 8 bits of value and eval codes
     RelaxedAtomic<u8>   depth8;
     RelaxedAtomic<u8>   genBound8;
-    RelaxedAtomic<Move> move16;
-    RelaxedAtomic<i16>  value16;
-    RelaxedAtomic<i16>  eval16;
 };
+
+static_assert(sizeof(TTEntry) == 6, "Suboptimal TTEntry size");
 
 // A TranspositionTable is an array of Cluster, of size clusterCount. Each
 // cluster consists of ClusterSize number of TTEntry. Each non-empty TTEntry
@@ -108,13 +155,13 @@ struct TTEntry {
 // divide the size of a cache line for best performance, as the cacheline is
 // prefetched when possible.
 
-static constexpr int ClusterSize = 3;
-static constexpr int KeyBits     = 21;
+static constexpr int ClusterSize = 4;
+static constexpr int KeyBits     = 16;
 static constexpr u64 KeyMask     = (1ULL << KeyBits) - 1;
 
 struct Cluster {
-    // keys contains the low 21 bits of the Zobrist keys of the 3 TT entries in this cluster,
-    // packed together into 63 bits of an u64
+    // keys contains the low 16 bits of the Zobrist keys of the 4 TT entries in this cluster,
+    // packed together into an u64
     RelaxedAtomic<u64> keys;
     TTEntry            entry[ClusterSize];
 };
@@ -149,11 +196,14 @@ void TTWriter::write(
         assert(d - DEPTH_NONE < 256);
         assert(curr_generation <= GENERATION_MASK);  // TT::new_search() plays nice
 
-        cluster->keys   = keys ^ (keyDiff << shift);
-        entry.depth8    = u8(d - DEPTH_NONE);
-        entry.genBound8 = u8(curr_generation | b << BOUND_SHIFT | u8(pv) << PV_SHIFT);
-        entry.value16   = i16(v);
-        entry.eval16    = i16(ev);
+        const int vCode = quantize(v);
+        const int eCode = quantize(ev);
+
+        cluster->keys     = keys ^ (keyDiff << shift);
+        entry.depth8      = u8(d - DEPTH_NONE);
+        entry.genBound8   = u8(curr_generation | b << BOUND_SHIFT | u8(pv) << PV_SHIFT
+                               | (vCode < 0) << VALUE_HI_SHIFT | (eCode < 0) << EVAL_HI_SHIFT);
+        entry.valueEval16 = u16((vCode & 0xFF) | (eCode & 0xFF) << 8);
     }
 
     // Secondary aging. Important for elementary mate finding.
@@ -162,17 +212,16 @@ void TTWriter::write(
     else if (entry.depth8 + DEPTH_NONE >= 5
              && Bound((entry.genBound8 & BOUND_MASK) >> BOUND_SHIFT) != BOUND_EXACT)
     {
-        auto v16 = entry.value16;
+        const int code = decode9(entry.valueEval16 & 0xFF, (entry.genBound8 >> VALUE_HI_SHIFT) & 1);
 
-        // Guard against racy underflows, default to "unoccupied"
-        if (std::abs(v16) < VALUE_INFINITE && is_tt_decisive(Value(v16)))
+        if (code == CodeWin || code == CodeLoss)
             entry.depth8 = std::max(int(entry.depth8) - 1, 0);
     }
 }
 
 // Returns this entry's age. We count generations like clocks count hours,
-// i.e. we require 0 - 1 == 31. Unsigned subtraction guarantees the required
-// borrowing regardless of the upper pv/bound bits.
+// i.e. we require 0 - 1 == 7. Unsigned subtraction guarantees the required
+// borrowing regardless of the upper bits.
 u8 TTEntry::relative_age(const u8 curr_generation) const {
     return (curr_generation - genBound8) & GENERATION_MASK;
 }
@@ -286,29 +335,29 @@ u8 TranspositionTable::generation() const { return generation8; }
 // data. Otherwise, it returns false and a pointer to an empty or least valuable
 // TTEntry to be replaced later. The value of an entry is its depth minus 8 times
 // its relative age.
-std::tuple<bool, TTData, TTWriter> TranspositionTable::probe(const Key key) const {
+std::tuple<bool, TTData, TTWriter> TranspositionTable::probe(const Key key, u64 nodes) const {
 
     Cluster* const cluster = get_cluster(key);
     auto&          tte     = cluster->entry;
-    const u64      key21   = key & KeyMask;  // Use the low 21 bits as key inside the cluster
+    const u64      key16   = key & KeyMask;  // Use the low 16 bits as key inside the cluster
 
-    constexpr u64 KeyLsb  = 1ULL | (1ULL << KeyBits) | (1ULL << 2 * KeyBits);
+    constexpr u64 KeyLsb  = 0x0001000100010001ULL;
     constexpr u64 KeyMsb  = KeyLsb << (KeyBits - 1);
     const u64     keys    = cluster->keys;
-    const u64     keyXors = keys ^ (KeyLsb * key21);
+    const u64     keyXors = keys ^ (KeyLsb * key16);
     // This bit twiddling trick will produce a one in the last (=most significant) bit of
-    // the first 21bit block matching key21. The bits before that first matching block will
+    // the first 16bit block matching key16. The bits before that first matching block will
     // be all zeros, but after the first matching block there could be garbage.
     const u64 matches = (keyXors - KeyLsb) & ~keyXors & KeyMsb;
 
     if (matches)
     {
-        static_assert(KeyBits == 21, "Index computation below assumes KeyBits == 21");
-        const int i = (int(lsb(matches)) >> 4) - 1;
+        static_assert(KeyBits == 16, "Index computation below assumes KeyBits == 16");
+        const int i = int(lsb(matches)) >> 4;
         // This gap is the main place for read races.
         // After `read()` completes, that copy is final, but may be self-inconsistent.
         if (const u8 depth = tte[i].depth8)
-            return {true, tte[i].read(depth), TTWriter(cluster, i)};
+            return {true, tte[i].read(depth, key ^ nodes), TTWriter(cluster, i)};
 
         return {false, TTData{Move::none(), VALUE_NONE, VALUE_NONE, DEPTH_NONE, BOUND_NONE, false},
                 TTWriter(cluster, i)};

@@ -104,12 +104,13 @@ class TranspositionTable {
     // during this root search.
     int hashfull(int maxAge = 0) const;
 
-    // `probe(key)` is the primary method: given a board position, we lookup
+    // `probe(key, nodes)` is the primary method: given a board position, we lookup
     //  its entry in the table, and return a tuple of:
     //   1) whether the entry already had data on this position
     //   2) a copy of the prior data, if any (may be self-inconsistent due to races)
     //   3) a writer object to the entry
-    std::tuple<bool, TTData, TTWriter> probe(const Key key) const;
+    // The node count seeds the noise added to the dequantized scores.
+    std::tuple<bool, TTData, TTWriter> probe(const Key key, u64 nodes) const;
 
     // The hash function; its only external use is memory prefetching
     Cluster* get_cluster(const Key key) const;
