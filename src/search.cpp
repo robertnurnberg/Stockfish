@@ -383,7 +383,6 @@ void Search::Worker::start_searching() {
     if (!limits.depth && !skill.enabled())
         bestThread = threads.get_best_thread()->worker.get();
 
-    main_manager()->iterValue.fill(bestThread->rootMoves[0].score);
     main_manager()->bestPreviousAverageScore = bestThread->rootMoves[0].averageScore;
 
     if (bestThread->rootMoves[0].pv.size() == 1
@@ -417,7 +416,6 @@ bool Search::Worker::iterative_deepening() {
     Value       lastBestMoveScore = -VALUE_INFINITE;
 
     double timeReduction = 1, totBestMoveChanges = 0;
-    int    iterIdx = 0;
 
     // Allocate stack with extra size to allow access from (ss - 7) to (ss + 2):
     // (ss - 7) is needed for update_continuation_histories(ss - 1) which accesses (ss - 6),
@@ -598,9 +596,7 @@ bool Search::Worker::iterative_deepening() {
             u64 nodesEffort = rootMoves[0].effort * 100000 / std::max(u64(1), totalEffort);
 
             double fallingEval =
-              (11.48 + 2.30 * (mainThread->bestPreviousAverageScore - rootMoves[0].score)
-               + 1.1 * (mainThread->iterValue[iterIdx] - rootMoves[0].score))
-              / 100.0;
+              (11.48 + 2.30 * (mainThread->bestPreviousAverageScore - rootMoves[0].score)) / 100.0;
             fallingEval = std::clamp(fallingEval, 0.576, 1.728);
 
             // If the bestMove is stable over several iterations, reduce time accordingly
@@ -654,8 +650,6 @@ bool Search::Worker::iterative_deepening() {
         if (limits.movetime && !mainThread->ponder && elapsed() >= limits.movetime)
             threads.stop = true;
 
-        mainThread->iterValue[iterIdx] = rootMoves[0].score;
-        iterIdx                        = (iterIdx + 1) & 3;
     }
 
     if (!mainThread)
@@ -2198,7 +2192,6 @@ void SearchManager::clear() {
     bestPreviousAverageScore = VALUE_INFINITE;
     previousTimeReduction    = 0.85;
 
-    iterValue.fill(VALUE_ZERO);
     originalTimeAdjust = -1;
     tm.clear();
 }

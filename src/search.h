@@ -20,7 +20,6 @@
 #define SEARCH_H_INCLUDED
 
 #include <algorithm>
-#include <array>
 #include <atomic>
 #include <cassert>
 #include <functional>
@@ -279,10 +278,9 @@ class SearchManager {
     int                       callsCnt;
     std::atomic_bool          ponder = false;
 
-    std::array<Value, 4> iterValue;
-    double               previousTimeReduction;
-    Value                bestPreviousAverageScore;
-    bool                 stopOnPonderhit;
+    double previousTimeReduction;
+    Value  bestPreviousAverageScore;
+    bool   stopOnPonderhit;
 
     const UpdateContext& updates;
 };
